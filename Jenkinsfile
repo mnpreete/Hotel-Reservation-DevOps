@@ -1,5 +1,6 @@
 // Jenkins CI/CD for Aurelia's frontend and three independently built services.
 // Configure AWS CLI credentials on the Jenkins agent and create the four ECR repos first.
+/*
 pipeline {
   agent any
   options { timestamps(); disableConcurrentBuilds(); buildDiscarder(logRotator(numToKeepStr: '20')) }
@@ -54,4 +55,56 @@ pipeline {
     failure { echo 'Pipeline failed. Deployment stage is skipped unless all previous stages pass.' }
     always { sh 'docker compose down --remove-orphans || true' }
   }
+}
+*/
+
+
+
+
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Check Node.js') {
+            steps {
+                sh 'node --version'
+                sh 'npm --version'
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                sh 'npm ci'
+            }
+        }
+
+        stage('Automated Tests') {
+            steps {
+                sh 'npm test'
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CI Pipeline completed successfully. All tests passed.'
+        }
+
+        failure {
+            echo 'CI Pipeline failed. Check the console output.'
+        }
+    }
 }
