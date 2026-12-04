@@ -1,0 +1,188 @@
+AURELIA HOTEL RESERVATION — FIXES CHANGE LOG
+================================================
+
+Files changed:
+1) js/app.js
+2) tests/integration.test.js
+
+1) js/app.js — prevent null-element errors
+
+A. renderRooms()
+
+OLD:
+  function renderRooms() {
+    const grid = document.getElementById("roomsGrid");
+    grid.innerHTML = ROOMS.map(
+
+NEW:
+  function renderRooms() {
+    const grid = document.getElementById("roomsGrid");
+    if (!grid) return;
+
+    grid.innerHTML = ROOMS.map(
+
+Reason:
+Some test pages or reduced page layouts may not contain #roomsGrid.
+The function now exits safely instead of trying to write to null.
+
+B. populateRoomSelects()
+
+OLD:
+    document.getElementById("b-room").innerHTML = options;
+    document.getElementById("e-room").innerHTML = options;
+
+NEW:
+    const bookingRoomSelect = document.getElementById("b-room");
+    if (bookingRoomSelect) bookingRoomSelect.innerHTML = options;
+
+    const editRoomSelect = document.getElementById("e-room");
+    if (editRoomSelect) editRoomSelect.innerHTML = options;
+
+Reason:
+The booking/edit room dropdowns may not both exist in every test fixture.
+Each dropdown is now updated only if it exists.
+
+C. refreshAccountUI()
+
+OLD:
+  function refreshAccountUI() {
+    const area = document.getElementById("accountArea");
+    const user = getCurrentUser();
+
+NEW:
+  function refreshAccountUI() {
+    const area = document.getElementById("accountArea");
+    if (!area) return;
+
+    const user = getCurrentUser();
+
+Also changed the Sign out / Sign in event binding:
+
+OLD:
+      document.getElementById("signOutBtn").addEventListener("click", () => {
+
+NEW:
+      const signOutButton = document.getElementById("signOutBtn");
+      if (signOutButton) signOutButton.addEventListener("click", () => {
+
+OLD:
+      document.getElementById("signInBtn").addEventListener("click", () => openAccountModal("signin"));
+
+NEW:
+      const signInButton = document.getElementById("signInBtn");
+      if (signInButton) signInButton.addEventListener("click", () => openAccountModal("signin"));
+
+Reason:
+If the account area or its generated button is absent, account UI setup
+will safely skip that operation rather than throwing a null-reference error.
+
+D. refreshAuthGates()
+
+OLD:
+    document.getElementById("bookGate").hidden = loggedIn;
+    document.getElementById("bookingForm").hidden = !loggedIn;
+    document.getElementById("bookingsGate").hidden = loggedIn;
+    document.getElementById("bookingsCard").hidden = !loggedIn;
+
+    if (loggedIn) {
+      const user = getCurrentUser();
+      document.getElementById("b-name").value = user.name;
+      refreshBookContact();
+    }
+
+NEW:
+    const bookGate = document.getElementById("bookGate");
+    const bookingForm = document.getElementById("bookingForm");
+    const bookingsGate = document.getElementById("bookingsGate");
+    const bookingsCard = document.getElementById("bookingsCard");
+
+    if (bookGate) bookGate.hidden = loggedIn;
+    if (bookingForm) bookingForm.hidden = !loggedIn;
+    if (bookingsGate) bookingsGate.hidden = loggedIn;
+    if (bookingsCard) bookingsCard.hidden = !loggedIn;
+
+    if (loggedIn) {
+      const user = getCurrentUser();
+      const nameField = document.getElementById("b-name");
+      if (user && nameField) nameField.value = user.name;
+      refreshBookContact();
+    }
+
+Reason:
+This directly protects the missing booking-name field / account-gate elements
+reported in the test output. Existing behaviour is preserved whenever the
+elements are present.
+
+2) tests/integration.test.js — stop JSDOM trying to fetch CSS from localhost:80
+
+OLD:
+  const dom = new JSDOM(html, {
+    runScripts: "outside-only",
+    resources: "usable",
+    url: "http://localhost/"
+  });
+
+(The original code was on one line.)
+
+NEW:
+  // Keep the real stylesheet available to the DOM without making jsdom
+  // request localhost:80 (jsdom does not start the website server).
+  const testHtml = html.replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi, "")
+    .replace("</head>", `<style>${css}</style></head>`);
+  const dom = new JSDOM(testHtml, {
+    runScripts: "outside-only",
+    url: "http://localhost/"
+  });
+
+Reason:
+JSDOM was trying to download css/style.css from http://localhost:80 even
+though the test runner does not start a web server on port 80. The test now
+uses the project's actual CSS inline, so it does not need a localhost
+network request. The CSS variable is still read from css/style.css and
+existing CSS assertions remain in place.
+
+VALIDATION PERFORMED IN THE BUILD ENVIRONMENT
+- node --check js/app.js: passed
+- node --check tests/integration.test.js: passed
+- Backend + microservices tests: 8 passed, 0 failed
+- Full npm test could not be completed in this build environment because
+  jsdom was not installed and npm dependency installation timed out.
+  Run `npm ci` and then `npm test` on the project computer to validate the
+  complete suite. Do not report the full suite as verified until that run
+  completes.
+
+
+E. DOMContentLoaded — protect the footer year element
+
+OLD:
+  document.getElementById("year").textContent = new Date().getFullYear();
+
+NEW:
+  const yearElement = document.getElementById("year");
+  if (yearElement) {
+    yearElement.textContent = new Date().getFullYear();
+  }
+
+Reason:
+The JSDOM test fixture does not contain an element with id="year". The old
+line attempted to set textContent on null and produced the reported error at
+js/app.js line 1673. The guard updates the year on the real page when present
+and safely skips it in reduced test fixtures.
+
+2026-12-02 — DOM initialisation and test-fixture safety
+- Added null checks to the hero search widget before setting date minimums or binding submit handlers.
+- Added null checks to the booking form before setting date minimums and registering listeners.
+- Added guards for booking table/modal elements so isolated DOM fixtures do not trigger null event-listener errors.
+- Made country selector initialisation safe when the sign-up selector is absent.
+- Made booking table rendering and booking summary updates safe when their required DOM elements are absent.
+- Made header navigation initialisation safe when the header or mobile navigation elements are absent.
+- Changed router hash access to window.location.hash for browser/JSDOM compatibility.
+- Added an account UI presence check before attaching account modal and form handlers.
+- Added an amenity modal presence check before attaching amenity handlers.
+
+Validation performed in this environment:
+- JavaScript syntax checks passed for app.js, api-client.js, all three microservice servers, and shared backend modules.
+- Backend and microservice tests: 8 passed, 0 failed.
+- Full npm test suite could not be executed here because npm dependency installation could not complete in this environment; jsdom is therefore unavailable in this working copy. Run `npm ci` followed by `npm test` on the project machine to complete the full suite.
+- Docker/AWS deployment was not executed in this environment; cloud credentials and target infrastructure are user/environment-specific.
+

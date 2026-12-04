@@ -1,0 +1,32 @@
+version: 0.2
+# Optional AWS CodeBuild alternative. Enable privileged mode for Docker builds.
+env:
+  variables:
+    AWS_DEFAULT_REGION: eu-west-2
+    IMAGE_TAG: latest
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+  pre_build:
+    commands:
+      - npm ci
+      - npm test
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
+      - export IMAGE_TAG="${CODEBUILD_RESOLVED_SOURCE_VERSION:-latest}"
+  build:
+    commands:
+      - docker build -t aurelia-frontend:local .
+      - docker build -f services/Dockerfile --build-arg SERVICE_NAME=user-service -t aurelia-user-service:local .
+      - docker build -f services/Dockerfile --build-arg SERVICE_NAME=hotel-service -t aurelia-hotel-service:local .
+      - docker build -f services/Dockerfile --build-arg SERVICE_NAME=booking-service -t aurelia-booking-service:local .
+      - for image in aurelia-frontend aurelia-user-service aurelia-hotel-service aurelia-booking-service; do docker tag "$image:local" "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$image:$IMAGE_TAG"; done
+  post_build:
+    commands:
+      - for image in aurelia-frontend aurelia-user-service aurelia-hotel-service aurelia-booking-service; do docker push "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com/$image:$IMAGE_TAG"; done
+artifacts:
+  files:
+    - Jenkinsfile
+    - docker-compose.yml
+    - deployment/**/*
+    - README.md
