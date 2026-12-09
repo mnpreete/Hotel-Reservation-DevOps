@@ -1,0 +1,7 @@
+# Compose override for Jenkins running in Docker on Docker Desktop.
+# CI uses its own network and volumes and does not publish a host port.
+services:
+  frontend:
+    ports: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1"]
