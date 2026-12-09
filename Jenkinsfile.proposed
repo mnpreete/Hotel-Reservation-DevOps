@@ -1,0 +1,34 @@
+// Review and use an isolated Linux agent with Node 22, Docker Compose v2, AWS CLI v2 and jq.
+// Cloud deployment is opt-in for an authorised staging environment.
+pipeline {
+    agent any
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+    triggers { pollSCM('H/5 * * * *') }
+    stages {
+        stage('Checkout and test') {
+            steps {
+                checkout scm
+                sh 'npm ci && npm test'
+            }
+        }
+        stage('Build images') {
+            steps { sh 'docker compose config --quiet && docker compose build' }
+        }
+        stage('Container verification') {
+            steps { sh 'bash ci/smoke-local.sh' }
+        }
+        stage('Publish and release') {
+            when { expression { env.ALLOW_STAGING_DEPLOY == 'yes' } }
+            steps { sh 'bash ci/release.sh' }
+        }
+    }
+    post {
+        always { archiveArtifacts artifacts: 'release-evidence/*.tsv,release-evidence/*.txt', allowEmptyArchive: true }
+        failure { echo 'Release unsuccessful; inspect logs and recorded revisions.' }
+    }
+}
