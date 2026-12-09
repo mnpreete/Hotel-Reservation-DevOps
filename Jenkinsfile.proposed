@@ -1,5 +1,4 @@
-// Review and use an isolated Linux agent with Node 22, Docker Compose v2, AWS CLI v2 and jq.
-// Cloud deployment is opt-in for an authorised staging environment.
+// Local validation and optional ECR publication; ECS rollout remains separately gated.
 pipeline {
     agent any
     options {
@@ -8,11 +7,15 @@ pipeline {
         skipDefaultCheckout(true)
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
+    parameters {
+        booleanParam(name: 'PUBLISH_ECR', defaultValue: false, description: 'Publish tested images to the existing ECR repository only; do not deploy ECS')
+    }
     triggers { pollSCM('H/5 * * * *') }
     stages {
         stage('Checkout and test') {
             steps {
                 checkout scm
+                sh 'rm -f release-evidence/ecr-publish.tsv'
                 sh 'npm ci && npm test'
             }
         }
@@ -22,13 +25,21 @@ pipeline {
         stage('Container verification') {
             steps { sh 'bash ci/smoke-local.sh' }
         }
+        stage('Publish ECR images') {
+            when { expression { params.PUBLISH_ECR == true } }
+            steps {
+                withCredentials([file(credentialsId: 'aws-learnerlab', variable: 'AWS_SHARED_CREDENTIALS_FILE')]) {
+                    sh 'bash ci/publish-ecr.sh'
+                }
+            }
+        }
         stage('Publish and release') {
-            when { expression { env.ALLOW_STAGING_DEPLOY == 'yes' } }
+            when { expression { !params.PUBLISH_ECR && env.ALLOW_STAGING_DEPLOY == 'yes' } }
             steps { sh 'bash ci/release.sh' }
         }
     }
     post {
         always { archiveArtifacts artifacts: 'release-evidence/*.tsv,release-evidence/*.txt', allowEmptyArchive: true }
-        failure { echo 'Release unsuccessful; inspect logs and recorded revisions.' }
+        failure { echo 'Pipeline unsuccessful; inspect logs and recorded revisions.' }
     }
 }
