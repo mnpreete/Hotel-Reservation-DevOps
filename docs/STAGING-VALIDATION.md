@@ -14,3 +14,5 @@ These files are a candidate release workflow, not evidence of a successful deplo
 - Keep actual Jenkins build logs, git commit SHA, ECR digests, ECS deployment history, redacted API results, availability CSV and alarm state transitions. A script's existence is not proof of execution.
 
 No live AWS, Jenkins or application acceptance results are asserted by this change.
+
+SCM polling verification for the Jenkins coursework pipeline.
