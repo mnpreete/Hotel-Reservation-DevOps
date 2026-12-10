@@ -15,34 +15,36 @@ pipeline {
             }
         }
 
-        stage('Check Node.js') {
+        stage('Check Tools') {
             steps {
-                bat 'node --version'
-                bat 'npm --version'
+                sh 'node --version'
+                sh 'npm --version'
+                sh 'docker --version'
+                sh 'docker compose version'
             }
         }
 
         stage('Install Dependencies') {
             steps {
-                bat 'npm ci'
+                sh 'npm ci'
             }
         }
 
         stage('Automated Tests') {
             steps {
-                bat 'npm test'
+                sh 'npm test'
             }
         }
 
-        stage('Check Docker Compose') {
+        stage('Validate Docker Compose') {
             steps {
-                bat 'docker compose config --quiet'
+                sh 'docker compose config --quiet'
             }
         }
 
         stage('Build Containers') {
             steps {
-                bat 'docker compose build'
+                sh 'docker compose build'
             }
         }
     }
@@ -57,3 +59,4 @@ pipeline {
         }
     }
 }
+
