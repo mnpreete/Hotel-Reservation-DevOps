@@ -8,6 +8,7 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
     parameters {
+        booleanParam(name: 'DEPLOY_STAGING', defaultValue: false, description: 'Publish and deploy the isolated private Fargate staging service (AWS charges apply)')
         booleanParam(name: 'PUBLISH_ECR', defaultValue: false, description: 'Publish tested images to the existing ECR repository only; do not deploy ECS')
     }
     triggers { pollSCM('H/5 * * * *') }
@@ -15,7 +16,7 @@ pipeline {
         stage('Checkout and test') {
             steps {
                 checkout scm
-                sh 'rm -f release-evidence/ecr-publish.tsv'
+                sh 'rm -f release-evidence/ecr-publish.tsv release-evidence/staging-deploy.txt'
                 sh 'npm ci && npm audit --audit-level=high && npm test'
             }
         }
@@ -29,15 +30,23 @@ pipeline {
             steps { sh 'bash ci/smoke-task-local.sh' }
         }
         stage('Publish ECR images') {
-            when { expression { params.PUBLISH_ECR == true } }
+            when { expression { params.PUBLISH_ECR || params.DEPLOY_STAGING } }
             steps {
                 withCredentials([file(credentialsId: 'aws-learnerlab', variable: 'AWS_SHARED_CREDENTIALS_FILE')]) {
                     sh 'bash ci/publish-ecr.sh'
                 }
             }
         }
+        stage('Deploy private ECS staging') {
+            when { expression { params.DEPLOY_STAGING == true } }
+            steps {
+                withCredentials([file(credentialsId: 'aws-learnerlab', variable: 'AWS_SHARED_CREDENTIALS_FILE')]) {
+                    sh 'bash ci/deploy-staging.sh'
+                }
+            }
+        }
         stage('Publish and release') {
-            when { expression { !params.PUBLISH_ECR && env.ALLOW_STAGING_DEPLOY == 'yes' } }
+            when { expression { !params.PUBLISH_ECR && !params.DEPLOY_STAGING && env.ALLOW_STAGING_DEPLOY == 'yes' } }
             steps { sh 'bash ci/release.sh' }
         }
     }
