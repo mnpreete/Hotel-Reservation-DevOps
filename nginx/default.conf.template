@@ -1,0 +1,44 @@
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location = /healthz {
+        default_type application/json;
+        return 200 '{"status":"ok","service":"frontend"}';
+    }
+
+    location = /api/health {
+        default_type application/json;
+        return 200 '{"status":"ok","gateway":"nginx","services":"check /health endpoints through their internal containers"}';
+    }
+
+    location /api/users/ {
+        proxy_pass http://${USER_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+    location /api/hotels/ {
+        proxy_pass http://${HOTEL_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+    location /api/bookings {
+        proxy_pass http://${BOOKING_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    gzip on;
+    gzip_types text/css application/javascript application/json text/html;
+    access_log /var/log/nginx/access.log;
+    error_log /var/log/nginx/error.log warn;
+}

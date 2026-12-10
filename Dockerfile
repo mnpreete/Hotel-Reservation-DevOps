@@ -12,7 +12,11 @@ LABEL maintainer="Aurelia coursework team"
 LABEL description="Aurelia hotel room reservation — static front end"
 
 # Replace the default nginx site config with ours (adds /healthz).
-COPY nginx/default.conf /etc/nginx/conf.d/default.conf
+# Allow a shared-network Fargate task without changing the default Compose topology.
+ENV USER_UPSTREAM=user-service:3000 HOTEL_UPSTREAM=hotel-service:3000 BOOKING_UPSTREAM=booking-service:3000
+ENV NGINX_ENVSUBST_FILTER="^(USER_UPSTREAM|HOTEL_UPSTREAM|BOOKING_UPSTREAM)$"
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 
 # Only copy what the site actually needs — see .dockerignore for the rest.
 COPY index.html /usr/share/nginx/html/index.html

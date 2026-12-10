@@ -1,0 +1,61 @@
+// Local validation and optional ECR publication; ECS rollout remains separately gated.
+pipeline {
+    agent any
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+    }
+    parameters {
+        booleanParam(name: 'TEST_STAGING_ROLLBACK', defaultValue: false, description: 'With DEPLOY_STAGING, intentionally fail the final release gate and verify automatic restoration of the healthy baseline')
+        booleanParam(name: 'DEPLOY_STAGING', defaultValue: false, description: 'Publish and deploy the isolated private Fargate staging service (AWS charges apply)')
+        booleanParam(name: 'PUBLISH_ECR', defaultValue: false, description: 'Publish tested images to the existing ECR repository only; do not deploy ECS')
+    }
+    triggers { pollSCM('H/5 * * * *') }
+    stages {
+        stage('Checkout and test') {
+            steps {
+                script { if (params.TEST_STAGING_ROLLBACK && !params.DEPLOY_STAGING) { error('Rollback exercise requires DEPLOY_STAGING') } }
+                checkout scm
+                sh 'rm -f release-evidence/ecr-publish.tsv release-evidence/staging-deploy.txt'
+                sh 'npm ci && npm audit --audit-level=high && npm test'
+            }
+        }
+        stage('Build images') {
+            steps { sh 'docker compose config --quiet && docker compose build' }
+        }
+        stage('Container verification') {
+            steps { sh 'bash ci/smoke-local.sh' }
+        }
+        stage('Fargate-style local verification') {
+            steps { sh 'bash ci/smoke-task-local.sh' }
+        }
+        stage('Publish ECR images') {
+            when { expression { params.PUBLISH_ECR || params.DEPLOY_STAGING } }
+            steps {
+                withCredentials([file(credentialsId: 'aws-learnerlab', variable: 'AWS_SHARED_CREDENTIALS_FILE')]) {
+                    sh 'bash ci/publish-ecr.sh'
+                }
+            }
+        }
+        stage('Deploy private ECS staging') {
+            when { expression { params.DEPLOY_STAGING == true } }
+            steps {
+                withCredentials([file(credentialsId: 'aws-learnerlab', variable: 'AWS_SHARED_CREDENTIALS_FILE')]) {
+                    withEnv(["TEST_STAGING_ROLLBACK=${params.TEST_STAGING_ROLLBACK}"]) {
+                        sh 'bash ci/deploy-staging.sh'
+                    }
+                }
+            }
+        }
+        stage('Publish and release') {
+            when { expression { !params.PUBLISH_ECR && !params.DEPLOY_STAGING && env.ALLOW_STAGING_DEPLOY == 'yes' } }
+            steps { sh 'bash ci/release.sh' }
+        }
+    }
+    post {
+        always { archiveArtifacts artifacts: 'release-evidence/*.tsv,release-evidence/*.txt', allowEmptyArchive: true }
+        failure { echo 'Pipeline unsuccessful; inspect logs and recorded revisions.' }
+    }
+}
