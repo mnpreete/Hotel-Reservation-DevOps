@@ -15,7 +15,10 @@ function sign(payload) {
 function verify(token) {
   if (!token) return null;
   const parts = token.split('.');
-  if (parts.length !== 3) return null;
+  // Reject non-canonical encodings, including changes to unused Base64URL pad bits.
+  if (parts.length !== 3 || parts.some(part =>
+    !/^[A-Za-z0-9_-]+$/.test(part) || Buffer.from(part, 'base64url').toString('base64url') !== part
+  )) return null;
   const input = `${parts[0]}.${parts[1]}`;
   const expected = crypto.createHmac('sha256', SECRET).update(input).digest();
   let actual;
