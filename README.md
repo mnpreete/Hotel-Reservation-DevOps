@@ -153,3 +153,8 @@ hotel-reservation-main/
 - The backend uses password hashing and signed tokens, but it is a coursework foundation, not a security-audited production identity platform.
 - Current UI account/booking operations remain localStorage-based until the frontend is migrated to call the backend API.
 - Do not claim AWS deployment, CloudWatch monitoring, zero downtime or rollback have been demonstrated until you actually configure AWS, deploy, test and capture evidence.
+
+
+
+
+Temporarily skip AWS credentials check dikhna chahiye.
