@@ -16,7 +16,7 @@ pipeline {
             steps {
                 checkout scm
                 sh 'rm -f release-evidence/ecr-publish.tsv'
-                sh 'npm ci && npm test'
+                sh 'npm ci && npm audit --audit-level=high && npm test'
             }
         }
         stage('Build images') {
