@@ -19,9 +19,16 @@ network="$(aws_cli ecs describe-services --cluster "$cluster" --services fronten
 state() { aws_cli ecs describe-services --cluster "$cluster" --services "$service"; }
 old="$(state)"
 previous=""
+existing=false
 if jq -e '.services[0].status=="ACTIVE"' <<< "$old" >/dev/null; then
-  jq -e --arg sg "$sg" '.services[0] | (.taskDefinition|contains("task-definition/aurelia-staging:")) and .desiredCount==1 and .runningCount==1 and .pendingCount==0 and (.deployments|length==1) and .deployments[0].rolloutState=="COMPLETED" and .networkConfiguration.awsvpcConfiguration.securityGroups==[$sg]' <<< "$old" >/dev/null
-  previous="$(jq -r '.services[0].taskDefinition' <<< "$old")"
+  existing=true
+  jq -e --arg sg "$sg" '.services[0] | (.taskDefinition|contains("task-definition/aurelia-staging:")) and .networkConfiguration.awsvpcConfiguration.securityGroups==[$sg]' <<< "$old" >/dev/null
+  if jq -e '.services[0] | .desiredCount==0 and .runningCount==0 and .pendingCount==0' <<< "$old" >/dev/null; then
+    say "Resuming isolated staging service from zero tasks; no healthy rollback baseline."
+  else
+    jq -e '.services[0] | .desiredCount==1 and .runningCount==1 and .pendingCount==0 and (.deployments|length==1) and .deployments[0].rolloutState=="COMPLETED"' <<< "$old" >/dev/null
+    previous="$(jq -r '.services[0].taskDefinition' <<< "$old")"
+  fi
 else
   jq -e '(.services|length)==0 and (.failures|length)==1 and .failures[0].reason=="MISSING"' <<< "$old" >/dev/null
 fi
@@ -55,15 +62,36 @@ rollback() {
 }
 trap rollback ERR
 config='{"minimumHealthyPercent":100,"maximumPercent":200,"deploymentCircuitBreaker":{"enable":true,"rollback":true}}'
-if [[ -n "$previous" ]]; then
-  aws_cli ecs update-service --cluster "$cluster" --service "$service" --task-definition "$revision" --deployment-configuration "$config" >/dev/null
+if [[ "$existing" == true ]]; then
+  aws_cli ecs update-service --cluster "$cluster" --service "$service" --task-definition "$revision" --desired-count 1 --deployment-configuration "$config" >/dev/null
 else
   aws_cli ecs create-service --cluster "$cluster" --service-name "$service" --task-definition "$revision" --desired-count 1 --launch-type FARGATE --platform-version 1.4.0 --network-configuration "$network" --deployment-configuration "$config" >/dev/null
 fi
 say "Waiting for ECS service stability and startup API smoke gate."
-aws_cli ecs wait services-stable --cluster "$cluster" --services "$service"
-state | jq -e --arg rev "$revision" '.services[0] | select(.taskDefinition==$rev and .runningCount==1 and .pendingCount==0 and .deployments[0].rolloutState=="COMPLETED") | {serviceName,taskDefinition,desiredCount,runningCount,pendingCount,deployments}' | tee -a "$log"
-task="$(aws_cli ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
-aws_cli ecs describe-tasks --cluster "$cluster" --tasks "$task" | jq -e --arg rev "$revision" '.tasks[0] | select(.taskDefinitionArn==$rev and .healthStatus=="HEALTHY" and any(.containers[]; .name=="api-smoke" and .exitCode==0)) | {taskArn,taskDefinitionArn,lastStatus,healthStatus,containers:[.containers[]|{name,lastStatus,healthStatus,exitCode,imageDigest}]}' | tee -a "$log"
+# The generic waiter can return while rolloutState is still IN_PROGRESS.
+# Require the expected revision, completed rollout, healthy task and successful smoke exit.
+verified=false
+for ((attempt=1; attempt<=60; attempt++)); do
+  current="$(state)"
+  jq -c '.services[0] | {taskDefinition,desiredCount,runningCount,pendingCount,rolloutState:.deployments[0].rolloutState}' <<< "$current" | tee -a "$log"
+  if jq -e --arg rev "$revision" '.services[0] | any(.deployments[]; .taskDefinition==$rev and .rolloutState=="FAILED") or (.taskDefinition!=$rev and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED")' <<< "$current" >/dev/null; then
+    say "ECS reported failure or restoration of another revision."
+    break
+  fi
+  if jq -e --arg rev "$revision" '.services[0] | .taskDefinition==$rev and .desiredCount==1 and .runningCount==1 and .pendingCount==0 and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED"' <<< "$current" >/dev/null; then
+    task="$(aws_cli ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
+    if [[ "$task" == arn:aws:ecs:* ]]; then
+      task_state="$(aws_cli ecs describe-tasks --cluster "$cluster" --tasks "$task")"
+      if jq -e --arg rev "$revision" '.tasks[0] | .taskDefinitionArn==$rev and .healthStatus=="HEALTHY" and any(.containers[]; .name=="api-smoke" and .exitCode==0)' <<< "$task_state" >/dev/null; then
+        jq '.services[0] | {serviceName,taskDefinition,desiredCount,runningCount,pendingCount,deployments}' <<< "$current" | tee -a "$log"
+        jq '.tasks[0] | {taskArn,taskDefinitionArn,lastStatus,healthStatus,containers:[.containers[]|{name,lastStatus,healthStatus,exitCode,imageDigest}]}' <<< "$task_state" | tee -a "$log"
+        verified=true
+        break
+      fi
+    fi
+  fi
+  sleep 10
+done
+[[ "$verified" == true ]]
 say "AWS staging deployment and in-task API smoke verified."
 trap - ERR
