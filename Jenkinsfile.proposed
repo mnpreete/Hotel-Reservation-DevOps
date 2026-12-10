@@ -25,6 +25,9 @@ pipeline {
         stage('Container verification') {
             steps { sh 'bash ci/smoke-local.sh' }
         }
+        stage('Fargate-style local verification') {
+            steps { sh 'bash ci/smoke-task-local.sh' }
+        }
         stage('Publish ECR images') {
             when { expression { params.PUBLISH_ECR == true } }
             steps {
