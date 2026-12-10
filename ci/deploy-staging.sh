@@ -32,6 +32,13 @@ if jq -e '.services[0].status=="ACTIVE"' <<< "$old" >/dev/null; then
 else
   jq -e '(.services|length)==0 and (.failures|length)==1 and .failures[0].reason=="MISSING"' <<< "$old" >/dev/null
 fi
+# Rollback exercise requires a verified existing baseline before any deployment.
+if [[ "${TEST_STAGING_ROLLBACK:-false}" == true ]]; then
+  [[ -n "$previous" ]]
+  baseline_task="$(aws_cli ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)"
+  aws_cli ecs describe-tasks --cluster "$cluster" --tasks "$baseline_task" | jq -e --arg rev "$previous" '.tasks[0] | select(.taskDefinitionArn==$rev and .healthStatus=="HEALTHY" and any(.containers[]; .name=="api-smoke" and .exitCode==0)) | {taskArn,taskDefinitionArn,healthStatus}' | tee -a "$log"
+  say "Controlled rollback exercise: healthy baseline $previous"
+fi
 # Revalidate the exact published digests and build provenance before registration.
 while IFS=$'\t' read -r name tag digest; do
   [[ "$name" == service ]] && continue
@@ -43,17 +50,39 @@ trap 'rm -f "$tmp"' EXIT
 python3 ci/staging-task.py > "$tmp"
 revision="$(aws_cli ecs register-task-definition --cli-input-json "file://$tmp" --query 'taskDefinition.taskDefinitionArn' --output text)"
 say "Registered digest-pinned task definition: $revision"
+# Verify restoration independently of the generic ECS waiter.
+verify_restoration() {
+  local expected="$1" current task task_state
+  for ((i=1;i<=60;i++)); do
+    current="$(state)" || return 1
+    jq -c '.services[0] | {taskDefinition,desiredCount,runningCount,pendingCount,rolloutState:.deployments[0].rolloutState}' <<< "$current" | tee -a "$log"
+    if jq -e --arg rev "$expected" '.services[0] | .taskDefinition==$rev and .desiredCount==1 and .runningCount==1 and .pendingCount==0 and (.deployments|length)==1 and .deployments[0].rolloutState=="COMPLETED"' <<< "$current" >/dev/null; then
+      task="$(aws_cli ecs list-tasks --cluster "$cluster" --service-name "$service" --desired-status RUNNING --query 'taskArns[0]' --output text)" || return 1
+      if [[ "$task" == arn:aws:ecs:* ]]; then
+        task_state="$(aws_cli ecs describe-tasks --cluster "$cluster" --tasks "$task")" || return 1
+        if jq -e --arg rev "$expected" '.tasks[0] | .taskDefinitionArn==$rev and .healthStatus=="HEALTHY" and any(.containers[]; .name=="api-smoke" and .exitCode==0)' <<< "$task_state" >/dev/null; then
+          jq '.tasks[0] | {taskArn,taskDefinitionArn,healthStatus,containers:[.containers[]|{name,lastStatus,healthStatus,exitCode}]}' <<< "$task_state" | tee -a "$log"
+          return 0
+        fi
+      fi
+    fi
+    sleep 10
+  done
+  return 1
+}
 rollback() {
   local rc=$?
   trap - ERR
   set +e
-  say "Deployment unsuccessful; inspecting staging only."
+  say "Deployment or release gate unsuccessful; inspecting staging only."
   state | jq '.services[] | {taskDefinition,desiredCount,runningCount,deployments,events:(.events[:5])}' >> "$log"
   if [[ -n "$previous" ]]; then
-    say "Requesting restore of $previous"
-    aws_cli ecs update-service --cluster "$cluster" --service "$service" --task-definition "$previous" >/dev/null &&
-      aws_cli ecs wait services-stable --cluster "$cluster" --services "$service" &&
-      say "Previous revision stable; verify task health separately."
+    say "Requesting automatic restore of $previous"
+    if aws_cli ecs update-service --cluster "$cluster" --service "$service" --task-definition "$previous" --desired-count 1 >/dev/null && verify_restoration "$previous"; then
+      say "ROLLBACK VERIFIED: previous revision restored, task HEALTHY, API smoke exit 0."
+    else
+      say "ROLLBACK NOT VERIFIED: inspect staging service immediately."
+    fi
   else
     say "No prior staging revision; scaling failed first deployment to zero."
     aws_cli ecs update-service --cluster "$cluster" --service "$service" --desired-count 0 >/dev/null
@@ -94,4 +123,8 @@ for ((attempt=1; attempt<=60; attempt++)); do
 done
 [[ "$verified" == true ]]
 say "AWS staging deployment and in-task API smoke verified."
+if [[ "${TEST_STAGING_ROLLBACK:-false}" == true ]]; then
+  say "CONTROLLED TEST: injecting a post-deployment release gate failure; candidate itself passed health and smoke checks."
+  false
+fi
 trap - ERR
